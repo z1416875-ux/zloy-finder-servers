@@ -1,0 +1,819 @@
+--// Zloy finder servers — fixed & improved UI (v3)
+
+local HttpService = game:GetService("HttpService")
+local TweenService = game:GetService("TweenService")
+local TeleportService = game:GetService("TeleportService")
+local Players = game:GetService("Players")
+local MarketplaceService = game:GetService("MarketplaceService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+
+---------------------------------------------------------------------
+-- HTTP request function
+---------------------------------------------------------------------
+local requestFunc = nil
+if syn and syn.request then
+    requestFunc = syn.request
+elseif http and http.request then
+    requestFunc = http.request
+elseif http_request then
+    requestFunc = http_request
+elseif fluxus and fluxus.request then
+    requestFunc = fluxus.request
+elseif request then
+    requestFunc = request
+else
+    error("No supported HTTP request function found! 😢")
+end
+
+local gameName = "Unknown"
+pcall(function()
+    local info = MarketplaceService:GetProductInfo(game.PlaceId)
+    gameName = info.Name or gameName
+end)
+
+---------------------------------------------------------------------
+-- Theme
+---------------------------------------------------------------------
+local Theme = {
+    Background  = Color3.fromRGB(20, 20, 28),
+    Panel       = Color3.fromRGB(30, 30, 42),
+    Card        = Color3.fromRGB(38, 38, 54),
+    CardHover   = Color3.fromRGB(46, 46, 66),
+    Accent      = Color3.fromRGB(124, 92, 255),
+    AccentDark  = Color3.fromRGB(84, 58, 200),
+    AccentHover = Color3.fromRGB(148, 120, 255),
+    Text        = Color3.fromRGB(240, 240, 250),
+    Muted       = Color3.fromRGB(150, 150, 175),
+    Green       = Color3.fromRGB(80, 200, 120),
+    Yellow      = Color3.fromRGB(240, 190, 70),
+    Red         = Color3.fromRGB(235, 80, 90),
+    Stroke      = Color3.fromRGB(60, 60, 84),
+}
+
+local MAX_CARDS = 150   -- limit of rendered cards (keeps the UI fast)
+local MAX_PAGES = 10    -- max API pages to load (100 servers each)
+
+---------------------------------------------------------------------
+-- Helpers
+---------------------------------------------------------------------
+local function new(class, props, children)
+    local inst = Instance.new(class)
+    local parent
+    for k, v in pairs(props or {}) do
+        if k == "Parent" then
+            parent = v
+        else
+            inst[k] = v
+        end
+    end
+    for _, child in ipairs(children or {}) do
+        child.Parent = inst
+    end
+    if parent then inst.Parent = parent end
+    return inst
+end
+
+local function round(inst, radius)
+    return new("UICorner", {CornerRadius = UDim.new(0, radius), Parent = inst})
+end
+
+local function stroke(inst, color, thickness, transparency)
+    return new("UIStroke", {
+        Color = color or Theme.Stroke,
+        Thickness = thickness or 1,
+        Transparency = transparency or 0,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        Parent = inst,
+    })
+end
+
+local function tween(obj, time, props, style, dir)
+    local t = TweenService:Create(
+        obj,
+        TweenInfo.new(time, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out),
+        props
+    )
+    t:Play()
+    return t
+end
+
+local function hover(btn, normal, over)
+    btn.MouseEnter:Connect(function()
+        tween(btn, 0.15, {BackgroundColor3 = over})
+    end)
+    btn.MouseLeave:Connect(function()
+        tween(btn, 0.15, {BackgroundColor3 = normal})
+    end)
+end
+
+local connections = {}
+
+local function MakeDraggable(handle, target)
+    local dragging, dragStart, startPos
+    table.insert(connections, handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = target.Position
+            target:SetAttribute("Dragged", false)
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end))
+    table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            if delta.Magnitude > 5 then
+                target:SetAttribute("Dragged", true)
+            end
+            target.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+end
+
+-- Window size that fits small screens (phones)
+local function fitSize()
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    return UDim2.new(
+        0, math.clamp(vp.X - 24, 420, 640),
+        0, math.clamp(vp.Y - 24, 300, 440)
+    )
+end
+
+---------------------------------------------------------------------
+-- ScreenGui
+---------------------------------------------------------------------
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+local old = playerGui:FindFirstChild("Zloy finder servers")
+if old then old:Destroy() end
+
+local ZloyFinderServers = new("ScreenGui", {
+    Name = "Zloy finder servers",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    DisplayOrder = 999,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    Parent = playerGui,
+})
+
+---------------------------------------------------------------------
+-- Main window
+---------------------------------------------------------------------
+local MainFrame = new("Frame", {
+    Name = "MainFrame",
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.new(0.5, 0, 0.5, 0),
+    Size = fitSize(),
+    BackgroundColor3 = Theme.Background,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Parent = ZloyFinderServers,
+})
+round(MainFrame, 14)
+stroke(MainFrame, Theme.Stroke, 1.5)
+
+-- UIScale is used only for the open/close animation (final value is always 1)
+local MainScale = new("UIScale", {Scale = 0.01, Parent = MainFrame})
+
+-- Top bar (rounded + filler so the corners match the window)
+local topGradient = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Theme.Panel),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(40, 32, 70)),
+})
+
+local TopBar = new("Frame", {
+    Name = "TopBar",
+    Size = UDim2.new(1, 0, 0, 52),
+    BackgroundColor3 = Theme.Panel,
+    BorderSizePixel = 0,
+    Parent = MainFrame,
+})
+round(TopBar, 14)
+new("UIGradient", {Color = topGradient, Parent = TopBar})
+
+local TopBarFiller = new("Frame", {
+    Name = "TopBarFiller",
+    Position = UDim2.new(0, 0, 1, -16),
+    Size = UDim2.new(1, 0, 0, 16),
+    BackgroundColor3 = Theme.Panel,
+    BorderSizePixel = 0,
+    Parent = TopBar,
+})
+new("UIGradient", {Color = topGradient, Parent = TopBarFiller})
+
+local AccentLine = new("Frame", {
+    Name = "AccentLine",
+    Position = UDim2.new(0, 0, 1, -2),
+    Size = UDim2.new(1, 0, 0, 2),
+    BackgroundColor3 = Theme.Accent,
+    BorderSizePixel = 0,
+    Parent = TopBar,
+})
+new("UIGradient", {
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Theme.Accent),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(80, 200, 255)),
+    }),
+    Parent = AccentLine,
+})
+
+new("TextLabel", {
+    Name = "Title",
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 16, 0, 6),
+    Size = UDim2.new(1, -120, 0, 24),
+    Font = Enum.Font.GothamBold,
+    Text = "Zloy finder servers 💻",
+    TextColor3 = Theme.Text,
+    TextSize = 20,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = TopBar,
+})
+
+new("TextLabel", {
+    Name = "Subtitle",
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 16, 0, 29),
+    Size = UDim2.new(1, -120, 0, 16),
+    Font = Enum.Font.Gotham,
+    Text = "🎮 " .. gameName,
+    TextColor3 = Theme.Muted,
+    TextSize = 13,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = TopBar,
+})
+
+local MinButton = new("TextButton", {
+    Name = "Minimize",
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -52, 0.5, 0),
+    Size = UDim2.new(0, 32, 0, 32),
+    BackgroundColor3 = Theme.Card,
+    AutoButtonColor = false,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    Text = "–",
+    TextColor3 = Theme.Text,
+    TextSize = 20,
+    Parent = TopBar,
+})
+round(MinButton, 8)
+hover(MinButton, Theme.Card, Theme.CardHover)
+
+local CloseButton = new("TextButton", {
+    Name = "Close",
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -12, 0.5, 0),
+    Size = UDim2.new(0, 32, 0, 32),
+    BackgroundColor3 = Color3.fromRGB(150, 45, 55),
+    AutoButtonColor = false,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    Text = "✕",
+    TextColor3 = Theme.Text,
+    TextSize = 15,
+    Parent = TopBar,
+})
+round(CloseButton, 8)
+hover(CloseButton, Color3.fromRGB(150, 45, 55), Theme.Red)
+
+---------------------------------------------------------------------
+-- Toolbar (search / sort / refresh)
+---------------------------------------------------------------------
+local Toolbar = new("Frame", {
+    Name = "Toolbar",
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 14, 0, 64),
+    Size = UDim2.new(1, -28, 0, 36),
+    Parent = MainFrame,
+})
+
+local SearchBox = new("TextBox", {
+    Name = "Search",
+    Size = UDim2.new(1, -250, 1, 0),
+    BackgroundColor3 = Theme.Panel,
+    BorderSizePixel = 0,
+    ClearTextOnFocus = false,
+    Font = Enum.Font.Gotham,
+    PlaceholderText = "🔍  Search by server ID or players...",
+    PlaceholderColor3 = Theme.Muted,
+    Text = "",
+    TextColor3 = Theme.Text,
+    TextSize = 14,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ClipsDescendants = true,
+    Parent = Toolbar,
+})
+round(SearchBox, 8)
+local searchStroke = stroke(SearchBox, Theme.Stroke, 1)
+new("UIPadding", {PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12), Parent = SearchBox})
+
+SearchBox.Focused:Connect(function()
+    tween(searchStroke, 0.15, {Color = Theme.Accent})
+end)
+SearchBox.FocusLost:Connect(function()
+    tween(searchStroke, 0.15, {Color = Theme.Stroke})
+end)
+
+local SortButton = new("TextButton", {
+    Name = "Sort",
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -88, 0, 0),
+    Size = UDim2.new(0, 152, 1, 0),
+    BackgroundColor3 = Theme.Panel,
+    AutoButtonColor = false,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamMedium,
+    Text = "⬇ Fewest players",
+    TextColor3 = Theme.Text,
+    TextSize = 14,
+    Parent = Toolbar,
+})
+round(SortButton, 8)
+stroke(SortButton, Theme.Stroke, 1)
+hover(SortButton, Theme.Panel, Theme.CardHover)
+
+local RefreshButton = new("TextButton", {
+    Name = "Refresh",
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, 0, 0, 0),
+    Size = UDim2.new(0, 80, 1, 0),
+    BackgroundColor3 = Theme.Accent,
+    AutoButtonColor = false,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    Text = "🔄 Refresh",
+    TextColor3 = Theme.Text,
+    TextSize = 14,
+    Parent = Toolbar,
+})
+round(RefreshButton, 8)
+hover(RefreshButton, Theme.Accent, Theme.AccentHover)
+
+---------------------------------------------------------------------
+-- Status + server list
+---------------------------------------------------------------------
+local StatusLabel = new("TextLabel", {
+    Name = "Status",
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 16, 0, 108),
+    Size = UDim2.new(1, -32, 0, 18),
+    Font = Enum.Font.GothamMedium,
+    Text = "⏳ Loading servers...",
+    TextColor3 = Theme.Muted,
+    TextSize = 13,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = MainFrame,
+})
+
+local ServerListFrame = new("ScrollingFrame", {
+    Name = "ServerListFrame",
+    Position = UDim2.new(0, 14, 0, 132),
+    Size = UDim2.new(1, -28, 1, -146),
+    BackgroundColor3 = Theme.Panel,
+    BorderSizePixel = 0,
+    Active = true,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    ScrollBarThickness = 5,
+    ScrollBarImageColor3 = Theme.Accent,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+    Parent = MainFrame,
+})
+round(ServerListFrame, 10)
+stroke(ServerListFrame, Theme.Stroke, 1)
+new("UIPadding", {
+    PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8),
+    PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
+    Parent = ServerListFrame,
+})
+
+local UIListLayout = new("UIListLayout", {
+    Padding = UDim.new(0, 8),
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Parent = ServerListFrame,
+})
+
+UIListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    ServerListFrame.CanvasSize = UDim2.new(0, 0, 0, UIListLayout.AbsoluteContentSize.Y + 16)
+end)
+
+---------------------------------------------------------------------
+-- Floating toggle button
+-- (no UIGradient here: a gradient on a TextButton also tints its text)
+---------------------------------------------------------------------
+local ToggleButton = new("TextButton", {
+    Name = "HideShow",
+    Position = UDim2.new(0, 12, 0.5, -24),
+    Size = UDim2.new(0, 48, 0, 48),
+    BackgroundColor3 = Theme.Accent,
+    AutoButtonColor = false,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    Text = "Z",
+    TextColor3 = Theme.Text,
+    TextSize = 24,
+    Parent = ZloyFinderServers,
+})
+round(ToggleButton, 24)
+stroke(ToggleButton, Theme.AccentHover, 2)
+hover(ToggleButton, Theme.Accent, Theme.AccentHover)
+
+---------------------------------------------------------------------
+-- Show / hide logic
+---------------------------------------------------------------------
+local windowOpen = true
+
+local function setWindowOpen(open)
+    windowOpen = open
+    if open then
+        MainFrame.Visible = true
+        tween(MainScale, 0.3, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    else
+        local t = tween(MainScale, 0.2, {Scale = 0.01}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        t.Completed:Connect(function()
+            if not windowOpen then
+                MainFrame.Visible = false
+            end
+        end)
+    end
+end
+
+ToggleButton.MouseButton1Click:Connect(function()
+    if ToggleButton:GetAttribute("Dragged") then return end
+    setWindowOpen(not windowOpen)
+end)
+
+MinButton.MouseButton1Click:Connect(function()
+    setWindowOpen(false)
+end)
+
+CloseButton.MouseButton1Click:Connect(function()
+    windowOpen = false
+    local t = tween(MainScale, 0.25, {Scale = 0.01}, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+    t.Completed:Connect(function()
+        for _, c in ipairs(connections) do
+            pcall(function() c:Disconnect() end)
+        end
+        ZloyFinderServers:Destroy()
+    end)
+end)
+
+---------------------------------------------------------------------
+-- Server data + rendering
+---------------------------------------------------------------------
+local servers = {}
+local sortAscending = true
+local loadToken = 0
+local loadFailed = false
+local isLoading = false
+
+local function setStatus(text, color)
+    StatusLabel.Text = text
+    StatusLabel.TextColor3 = color or Theme.Muted
+end
+
+local function clearCards()
+    for _, child in ipairs(ServerListFrame:GetChildren()) do
+        if child:IsA("Frame") then
+            child:Destroy()
+        end
+    end
+end
+
+local function fullnessColor(ratio)
+    if ratio < 0.5 then
+        return Theme.Green
+    elseif ratio < 0.85 then
+        return Theme.Yellow
+    end
+    return Theme.Red
+end
+
+local function createCard(index, serverData)
+    local ratio = math.clamp(serverData.playing / serverData.maxPlayers, 0, 1)
+    local barColor = fullnessColor(ratio)
+    local isCurrent = (game.JobId ~= "" and serverData.id == game.JobId)
+
+    local card = new("Frame", {
+        Name = "Card",
+        LayoutOrder = index,
+        Size = UDim2.new(1, 0, 0, 60),
+        BackgroundColor3 = Theme.Card,
+        BorderSizePixel = 0,
+    })
+    round(card, 10)
+    stroke(card, Theme.Stroke, 1, 0.4)
+
+    card.MouseEnter:Connect(function()
+        tween(card, 0.15, {BackgroundColor3 = Theme.CardHover})
+    end)
+    card.MouseLeave:Connect(function()
+        tween(card, 0.15, {BackgroundColor3 = Theme.Card})
+    end)
+
+    new("TextLabel", {
+        Name = "ServerName",
+        BackgroundTransparency = 1,
+        Position = UDim2.new(0, 14, 0, 8),
+        Size = UDim2.new(1, -230, 0, 20),
+        Font = Enum.Font.GothamBold,
+        Text = string.format("#%d  •  %s%s", index, string.sub(tostring(serverData.id), 1, 8), isCurrent and "  (current)" or ""),
+        TextColor3 = Theme.Text,
+        TextSize = 15,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = card,
+    })
+
+    new("TextLabel", {
+        Name = "Players",
+        BackgroundTransparency = 1,
+        Position = UDim2.new(0, 14, 0, 30),
+        Size = UDim2.new(0, 110, 0, 16),
+        Font = Enum.Font.GothamMedium,
+        Text = string.format("👥 %d / %d", serverData.playing, serverData.maxPlayers),
+        TextColor3 = barColor,
+        TextSize = 13,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = card,
+    })
+
+    if serverData.ping then
+        new("TextLabel", {
+            Name = "Ping",
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 124, 0, 30),
+            Size = UDim2.new(0, 100, 0, 16),
+            Font = Enum.Font.Gotham,
+            Text = string.format("📶 %d ms", serverData.ping),
+            TextColor3 = Theme.Muted,
+            TextSize = 13,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = card,
+        })
+    end
+
+    -- Fullness bar
+    local track = new("Frame", {
+        Name = "BarTrack",
+        Position = UDim2.new(0, 14, 1, -10),
+        Size = UDim2.new(1, -220, 0, 4),
+        BackgroundColor3 = Theme.Background,
+        BorderSizePixel = 0,
+        Parent = card,
+    })
+    round(track, 2)
+    local fill = new("Frame", {
+        Name = "BarFill",
+        Size = UDim2.new(ratio, 0, 1, 0),
+        BackgroundColor3 = barColor,
+        BorderSizePixel = 0,
+        Parent = track,
+    })
+    round(fill, 2)
+
+    -- Copy ID button
+    local copyButton = new("TextButton", {
+        Name = "CopyId",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -108, 0.5, 0),
+        Size = UDim2.new(0, 76, 0, 34),
+        BackgroundColor3 = Theme.Panel,
+        AutoButtonColor = false,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamMedium,
+        Text = "📋 Copy",
+        TextColor3 = Theme.Text,
+        TextSize = 13,
+        Parent = card,
+    })
+    round(copyButton, 8)
+    stroke(copyButton, Theme.Stroke, 1)
+    hover(copyButton, Theme.Panel, Theme.Background)
+
+    copyButton.MouseButton1Click:Connect(function()
+        local ok = false
+        if setclipboard then
+            ok = pcall(setclipboard, tostring(serverData.id))
+        elseif toclipboard then
+            ok = pcall(toclipboard, tostring(serverData.id))
+        end
+        copyButton.Text = ok and "✅ Copied" or "❌ N/A"
+        task.delay(1.5, function()
+            if copyButton and copyButton.Parent then
+                copyButton.Text = "📋 Copy"
+            end
+        end)
+    end)
+
+    -- Join button
+    local joinButton = new("TextButton", {
+        Name = "Join",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -12, 0.5, 0),
+        Size = UDim2.new(0, 88, 0, 34),
+        BackgroundColor3 = isCurrent and Theme.Panel or Theme.Accent,
+        AutoButtonColor = false,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        Text = isCurrent and "📍 Here" or "Join 🚀",
+        TextColor3 = isCurrent and Theme.Muted or Theme.Text,
+        TextSize = 14,
+        Parent = card,
+    })
+    round(joinButton, 8)
+
+    if not isCurrent then
+        hover(joinButton, Theme.Accent, Theme.AccentHover)
+        joinButton.MouseButton1Click:Connect(function()
+            joinButton.Text = "Joining..."
+            local ok = pcall(function()
+                TeleportService:TeleportToPlaceInstance(game.PlaceId, serverData.id, LocalPlayer)
+            end)
+            if not ok then
+                joinButton.Text = "Failed ❌"
+            end
+            task.delay(3, function()
+                if joinButton and joinButton.Parent then
+                    joinButton.Text = "Join 🚀"
+                end
+            end)
+        end)
+    end
+
+    return card
+end
+
+local function render()
+    clearCards()
+
+    local query = string.lower(SearchBox.Text or "")
+    local filtered = {}
+    for _, s in ipairs(servers) do
+        if query == "" then
+            table.insert(filtered, s)
+        else
+            local idMatch = string.find(string.lower(tostring(s.id)), query, 1, true)
+            local playersMatch = tostring(s.playing) == query
+            if idMatch or playersMatch then
+                table.insert(filtered, s)
+            end
+        end
+    end
+
+    table.sort(filtered, function(a, b)
+        if sortAscending then
+            return a.playing < b.playing
+        end
+        return a.playing > b.playing
+    end)
+
+    for i, s in ipairs(filtered) do
+        if i > MAX_CARDS then break end
+        createCard(i, s).Parent = ServerListFrame
+    end
+
+    ServerListFrame.CanvasPosition = Vector2.new(0, 0)
+
+    if isLoading then
+        setStatus(string.format("⏳ Loading... %d servers found", #servers), Theme.Muted)
+    elseif loadFailed and #servers == 0 then
+        setStatus("⚠️ Failed to load servers (rate limit?). Try Refresh.", Theme.Red)
+    elseif #filtered == 0 then
+        setStatus("😕 No servers found", Theme.Yellow)
+    else
+        local shown = math.min(#filtered, MAX_CARDS)
+        local text = string.format("✅ Showing %d of %d servers", shown, #filtered)
+        local color = Theme.Green
+        if #filtered > MAX_CARDS then
+            text = text .. " (use search to narrow down)"
+        end
+        if loadFailed then
+            text = text .. " • partial result, press Refresh"
+            color = Theme.Yellow
+        end
+        setStatus(text, color)
+    end
+end
+
+local function fetchServers(cursor)
+    local url = string.format("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100", game.PlaceId)
+    if cursor then
+        url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
+    end
+
+    for attempt = 1, 3 do
+        local response = requestFunc({
+            Url = url,
+            Method = "GET",
+        })
+        if not response then
+            return nil
+        end
+        if response.StatusCode == 429 then
+            task.wait(1.5 * attempt) -- rate limited, wait and retry
+        elseif response.Body then
+            return HttpService:JSONDecode(response.Body)
+        else
+            return nil
+        end
+    end
+    return nil
+end
+
+local function loadServers()
+    loadToken = loadToken + 1
+    local myToken = loadToken
+    servers = {}
+    loadFailed = false
+    isLoading = true
+    clearCards()
+    setStatus("⏳ Loading servers...", Theme.Muted)
+    RefreshButton.Text = "⏳ ..."
+
+    task.spawn(function()
+        local cursor = nil
+        local pages = 0
+        repeat
+            local ok, data = pcall(fetchServers, cursor)
+            if myToken ~= loadToken then return end
+
+            if ok and data and data.data then
+                for _, s in ipairs(data.data) do
+                    if s.playing and s.maxPlayers and s.playing < s.maxPlayers then
+                        table.insert(servers, s)
+                    end
+                end
+                cursor = data.nextPageCursor
+                pages = pages + 1
+                if pages == 1 then
+                    render() -- show first results right away
+                else
+                    setStatus(string.format("⏳ Loading... %d servers found", #servers), Theme.Muted)
+                end
+            else
+                loadFailed = true
+                break
+            end
+            task.wait(0.25)
+        until not cursor or pages >= MAX_PAGES
+
+        if myToken ~= loadToken then return end
+        isLoading = false
+        RefreshButton.Text = "🔄 Refresh"
+        render()
+    end)
+end
+
+---------------------------------------------------------------------
+-- Wiring
+---------------------------------------------------------------------
+-- Search with debounce (no re-render on every keystroke)
+local searchToken = 0
+SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+    searchToken = searchToken + 1
+    local mine = searchToken
+    task.delay(0.2, function()
+        if mine == searchToken and ZloyFinderServers.Parent then
+            render()
+        end
+    end)
+end)
+
+SortButton.MouseButton1Click:Connect(function()
+    sortAscending = not sortAscending
+    SortButton.Text = sortAscending and "⬇ Fewest players" or "⬆ Most players"
+    render()
+end)
+
+RefreshButton.MouseButton1Click:Connect(loadServers)
+
+-- Show teleport errors (server full, etc.)
+table.insert(connections, TeleportService.TeleportInitFailed:Connect(function(_, result, message)
+    local reason = (message and message ~= "") and message or tostring(result)
+    setStatus("⚠️ Teleport failed: " .. reason, Theme.Red)
+end))
+
+-- Keep the window fitting the screen
+local camera = workspace.CurrentCamera
+if camera then
+    table.insert(connections, camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+        MainFrame.Size = fitSize()
+    end))
+end
+
+MakeDraggable(TopBar, MainFrame)
+MakeDraggable(ToggleButton, ToggleButton)
+
+tween(MainScale, 0.4, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+loadServers()
