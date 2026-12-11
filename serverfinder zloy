@@ -1,6 +1,6 @@
 --// Zloy finder servers — runs again automatically after every teleport (queue_on_teleport)
 local SOURCE = [=====[
---// Zloy finder servers — v9
+--// Zloy finder servers — v10 (player finder)
 local SELF_SOURCE, AUTO_RUN = ...
 
 local HttpService = game:GetService("HttpService")
@@ -579,7 +579,7 @@ local SearchBox = new("TextBox", {
     ClearTextOnFocus = false,
     ClipsDescendants = true,
     Font = Enum.Font.Gotham,
-    PlaceholderText = "🔍  ID / players  •  paste full ID + Enter = join",
+    PlaceholderText = "🔍  server ID / players  •  username or user ID + Enter",
     PlaceholderColor3 = Theme.Muted,
     Text = "",
     TextColor3 = Theme.Text,
@@ -775,6 +775,93 @@ new("UIListLayout", {
     SortOrder = Enum.SortOrder.LayoutOrder,
     Parent = ServerListFrame,
 })
+
+-- Player finder result (first item of the list, hidden until a lookup)
+local PlayerCard = new("Frame", {
+    Name = "PlayerCard",
+    LayoutOrder = 0,
+    Size = UDim2.new(1, 0, 0, 78),
+    BackgroundColor3 = Theme.Card,
+    BorderSizePixel = 0,
+    Visible = false,
+    Parent = ServerListFrame,
+})
+round(PlayerCard, 12)
+local playerStroke = stroke(PlayerCard, Theme.Accent, 2)
+
+local PlayerAvatar = new("ImageLabel", {
+    Name = "Avatar",
+    Position = UDim2.new(0, 12, 0.5, -24),
+    Size = UDim2.new(0, 48, 0, 48),
+    BackgroundColor3 = Theme.Panel,
+    BorderSizePixel = 0,
+    Image = "",
+    Parent = PlayerCard,
+})
+round(PlayerAvatar, 24)
+
+local PlayerName = new("TextLabel", {
+    Name = "PlayerName",
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 70, 0, 8),
+    Size = UDim2.new(1, -176, 0, 20),
+    Font = Enum.Font.GothamBold,
+    Text = "",
+    TextColor3 = Theme.Text,
+    TextSize = 15,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = PlayerCard,
+})
+
+local PlayerInfo = new("TextLabel", {
+    Name = "PlayerInfo",
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 70, 0, 30),
+    Size = UDim2.new(1, -176, 0, 42),
+    Font = Enum.Font.Gotham,
+    RichText = true,
+    Text = "",
+    TextColor3 = Theme.Muted,
+    TextSize = 12,
+    TextWrapped = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextYAlignment = Enum.TextYAlignment.Top,
+    Parent = PlayerCard,
+})
+
+local PlayerJoin = new("TextButton", {
+    Name = "PlayerJoin",
+    AnchorPoint = Vector2.new(1, 1),
+    Position = UDim2.new(1, -10, 1, -10),
+    Size = UDim2.new(0, 86, 0, 32),
+    BackgroundColor3 = Theme.Panel,
+    AutoButtonColor = false,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    Text = "—",
+    TextColor3 = Theme.Muted,
+    TextSize = 14,
+    Parent = PlayerCard,
+})
+round(PlayerJoin, 9)
+
+local PlayerClose = new("TextButton", {
+    Name = "PlayerClose",
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -10, 0, 8),
+    Size = UDim2.new(0, 24, 0, 24),
+    BackgroundColor3 = Theme.Panel,
+    AutoButtonColor = false,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    Text = "✕",
+    TextColor3 = Theme.Muted,
+    TextSize = 12,
+    Parent = PlayerCard,
+})
+round(PlayerClose, 8)
+hover(PlayerClose, Theme.Panel, Theme.CardHover)
 
 ---------------------------------------------------------------------
 -- Settings panel (opened with the gear button)
@@ -1061,6 +1148,7 @@ local function applyTheme(name)
     RefreshButton.BackgroundColor3 = Theme.Accent
     SmallestButton.BackgroundColor3 = Theme.AccentDark
     MiniBadge.BackgroundColor3 = Theme.Accent
+    playerStroke.Color = Theme.Accent
 
     for _, entry in ipairs(chips) do
         entry.button.BackgroundColor3 = (entry.value == maxFilter) and Theme.Accent or Theme.Panel
@@ -1223,6 +1311,13 @@ local function getQuery()
     return (string.gsub(SearchBox.Text or "", "%s+", ""))
 end
 
+-- Text that is clearly a username or a long user ID (not a server ID / player count)
+local function isPlayerQuery(q)
+    if q == "" or isUUID(q) then return false end
+    if string.find(q, "[^%x%-]") then return true end
+    return string.match(q, "^%d+$") ~= nil and #q >= 5
+end
+
 -- Servers without ping data are kept (we cannot judge them)
 local function passesPing(s)
     return settings.maxPing <= 0 or not s.ping or s.ping <= settings.maxPing
@@ -1230,6 +1325,7 @@ end
 
 local function getFiltered()
     local query = string.lower(getQuery())
+    if isPlayerQuery(query) then query = "" end   -- a username must not filter the server list
     local out = {}
     for _, s in ipairs(servers) do
         local pass = true
@@ -1538,6 +1634,8 @@ local function render(keepScroll)
         setStatus(string.format("⏳ Loading... %d servers found", #servers), Theme.Muted)
     elseif loadFailed and #servers == 0 then
         setStatus("⚠️ Failed to load servers (rate limit?). Try Refresh.", Theme.Red)
+    elseif isPlayerQuery(getQuery()) then
+        setStatus("↵ Press Enter to find player “" .. getQuery() .. "”", Theme.Accent)
     elseif #filtered == 0 then
         if isUUID(getQuery()) then
             setStatus("↵ Press Enter to join this server ID", Theme.Accent)
@@ -1747,6 +1845,139 @@ local function loadServers()
 end
 
 ---------------------------------------------------------------------
+-- Player finder: user ID or username -> the server the player is in -> Join.
+-- It only uses what Roblox itself shares for joining (friends / players who allow
+-- joining). It does NOT scan servers to guess where somebody is.
+---------------------------------------------------------------------
+local playerTarget = nil
+local playerLookupToken = 0
+
+local function esc(s)
+    return (string.gsub(tostring(s), "[&<>]", {["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;"}))
+end
+
+local function colored(color, text)
+    return string.format('<font color="#%s">%s</font>', toHex(color), text)
+end
+
+local function showPlayerCard(userId, title, infoText, target)
+    PlayerAvatar.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(userId) .. "&w=150&h=150"
+    PlayerName.Text = title
+    PlayerInfo.Text = infoText
+    playerTarget = target
+    if target then
+        PlayerJoin.Text = "Join 🚀"
+        PlayerJoin.BackgroundColor3 = Theme.Accent
+        PlayerJoin.TextColor3 = Theme.Text
+    else
+        PlayerJoin.Text = "—"
+        PlayerJoin.BackgroundColor3 = Theme.Panel
+        PlayerJoin.TextColor3 = Theme.Muted
+    end
+    PlayerCard.Visible = true
+    ServerListFrame.CanvasPosition = Vector2.new(0, 0)
+end
+
+local function findPlayer(query)
+    playerLookupToken = playerLookupToken + 1
+    local my = playerLookupToken
+    setStatus("🔎 Looking up “" .. query .. "”...", Theme.Muted)
+
+    task.spawn(function()
+        local userId, username
+
+        if string.match(query, "^%d+$") then
+            userId = tonumber(query)
+            local ok, name = pcall(function()
+                return Players:GetNameFromUserIdAsync(userId)
+            end)
+            if ok then username = name end
+        elseif string.match(query, "^[%w_]+$") then
+            local ok, id = pcall(function()
+                return Players:GetUserIdFromNameAsync(query)
+            end)
+            if ok and id then
+                userId = id
+                local ok2, name = pcall(function()
+                    return Players:GetNameFromUserIdAsync(id)
+                end)
+                username = ok2 and name or query
+            end
+        else
+            setStatus("⚠️ Invalid username", Theme.Red)
+            return
+        end
+
+        if my ~= playerLookupToken or not alive then return end
+
+        if not userId or not username then
+            PlayerCard.Visible = false
+            playerTarget = nil
+            setStatus("😕 Player not found", Theme.Yellow)
+            return
+        end
+
+        -- Already in the same server as us?
+        local here = Players:GetPlayerByUserId(userId)
+        if here then
+            showPlayerCard(userId, here.DisplayName .. "  (@" .. username .. ")",
+                colored(Theme.Green, "📍 This player is in YOUR current server"), nil)
+            setStatus("📍 " .. username .. " is in your current server", Theme.Green)
+            return
+        end
+
+        -- Ask Roblox where the player is (works only when Roblox allows joining them)
+        local ok, r1, r2, r3, r4 = pcall(function()
+            return TeleportService:GetPlayerPlaceInstanceAsync(userId)
+        end)
+        if my ~= playerLookupToken or not alive then return end
+
+        local title = "@" .. username
+        local placeId = tonumber(r3)
+        local instanceId = r4
+
+        if ok and placeId and type(instanceId) == "string" and instanceId ~= "" then
+            local where
+            if placeId == game.PlaceId then
+                where = "in this game"
+            else
+                where = "in another game (place " .. tostring(placeId) .. ")"
+            end
+            showPlayerCard(userId, title,
+                colored(Theme.Green, "🟢 Playing now") .. " " .. where .. "  •  server " .. string.sub(instanceId, 1, 8),
+                {placeId = placeId, instanceId = instanceId})
+            setStatus("✅ Found " .. username .. "'s server — press Join", Theme.Green)
+        elseif ok then
+            local reason = (type(r2) == "string" and r2 ~= "") and esc(r2) or "offline, or not joinable"
+            showPlayerCard(userId, title,
+                colored(Theme.Yellow, "⚫ Can't be joined: " .. reason)
+                    .. "\nRoblox only shares a player's server with friends and players who allow joining.", nil)
+            setStatus("😕 " .. username .. "'s server is not available", Theme.Yellow)
+        else
+            showPlayerCard(userId, title,
+                colored(Theme.Red, "⚠️ Roblox / the executor blocked this lookup: " .. esc(string.sub(tostring(r1), 1, 80))), nil)
+            setStatus("⚠️ Player lookup is not available here", Theme.Red)
+        end
+    end)
+end
+
+PlayerJoin.MouseButton1Click:Connect(function()
+    if not playerTarget then return end
+    setStatus("🚀 Joining the player's server...", Theme.Accent)
+    local ok = pcall(function()
+        TeleportService:TeleportToPlaceInstance(playerTarget.placeId, playerTarget.instanceId, LocalPlayer)
+    end)
+    if not ok then
+        setStatus("⚠️ Teleport failed", Theme.Red)
+    end
+end)
+
+PlayerClose.MouseButton1Click:Connect(function()
+    PlayerCard.Visible = false
+    playerTarget = nil
+end)
+
+---------------------------------------------------------------------
 -- Wiring
 ---------------------------------------------------------------------
 SearchBox.Focused:Connect(function()
@@ -1763,6 +1994,8 @@ SearchBox.FocusLost:Connect(function(enterPressed)
             else
                 joinServer({id = text})
             end
+        elseif text ~= "" and not string.match(text, "^%d%d?%d?%d?$") then
+            findPlayer(text)
         end
     end
 end)
