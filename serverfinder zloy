@@ -1,6 +1,6 @@
 --// Zloy finder servers — runs again automatically after every teleport (queue_on_teleport)
 local SOURCE = [=====[
---// Zloy finder servers — v7 (auto-load after teleport)
+--// Zloy finder servers — v9
 local SELF_SOURCE, AUTO_RUN = ...
 
 local HttpService = game:GetService("HttpService")
@@ -9,6 +9,7 @@ local TeleportService = game:GetService("TeleportService")
 local Players = game:GetService("Players")
 local MarketplaceService = game:GetService("MarketplaceService")
 local UserInputService = game:GetService("UserInputService")
+
 if not game:IsLoaded() then game.Loaded:Wait() end
 local LocalPlayer = Players.LocalPlayer
 while not LocalPlayer do
@@ -20,13 +21,29 @@ end
 -- Settings (saved to a file) + auto-load after teleport
 ---------------------------------------------------------------------
 local SETTINGS_FILE = "ZloyFinderServers_settings.json"
-local settings = {autoload = true}
+local settings = {
+    autoload = true,   -- run again after every teleport
+    theme = "Violet",
+    autohop = false,   -- jump to a small server automatically
+    hopMax = 3,        -- "small" = at most this many players
+    maxPing = 0,       -- 0 = any ping
+    pos = nil,         -- saved window position {x, y} (fractions of the screen)
+    hopCount = 0,      -- hops done in a row
+}
 
 pcall(function()
     if isfile and readfile and isfile(SETTINGS_FILE) then
         local data = HttpService:JSONDecode(readfile(SETTINGS_FILE))
-        if type(data) == "table" and data.autoload ~= nil then
-            settings.autoload = data.autoload and true or false
+        if type(data) == "table" then
+            if data.autoload ~= nil then settings.autoload = data.autoload and true or false end
+            if type(data.theme) == "string" then settings.theme = data.theme end
+            if data.autohop ~= nil then settings.autohop = data.autohop and true or false end
+            if tonumber(data.hopMax) then settings.hopMax = tonumber(data.hopMax) end
+            if tonumber(data.maxPing) then settings.maxPing = tonumber(data.maxPing) end
+            if tonumber(data.hopCount) then settings.hopCount = tonumber(data.hopCount) end
+            if type(data.pos) == "table" and tonumber(data.pos.x) and tonumber(data.pos.y) then
+                settings.pos = {x = tonumber(data.pos.x), y = tonumber(data.pos.y)}
+            end
         end
     end
 end)
@@ -42,6 +59,10 @@ end
 -- Started automatically after a teleport, but auto-load is switched OFF -> do nothing
 if AUTO_RUN and not settings.autoload then
     return
+end
+-- Started by hand: the hop counter starts from zero
+if not AUTO_RUN then
+    settings.hopCount = 0
 end
 
 local queueFunc = queue_on_teleport or queueonteleport
@@ -100,31 +121,66 @@ local WHITE = Color3.fromRGB(255, 255, 255)
 
 local Theme = {
     Background    = Color3.fromRGB(16, 16, 24),
-    BackgroundTop = Color3.fromRGB(30, 26, 48),
     Panel         = Color3.fromRGB(28, 28, 40),
     Card          = Color3.fromRGB(36, 36, 52),
     CardHover     = Color3.fromRGB(46, 44, 68),
-    Accent        = Color3.fromRGB(124, 92, 255),
-    AccentDark    = Color3.fromRGB(84, 58, 200),
-    AccentHover   = Color3.fromRGB(150, 122, 255),
-    Cyan          = Color3.fromRGB(80, 210, 255),
     Text          = Color3.fromRGB(240, 240, 250),
     Muted         = Color3.fromRGB(150, 150, 175),
     Green         = Color3.fromRGB(80, 200, 120),
     Yellow        = Color3.fromRGB(240, 190, 70),
     Red           = Color3.fromRGB(235, 80, 90),
     Stroke        = Color3.fromRGB(58, 58, 82),
+    -- the colors below depend on the chosen theme
+    BackgroundTop = Color3.fromRGB(30, 26, 48),
+    Accent        = Color3.fromRGB(124, 92, 255),
+    AccentDark    = Color3.fromRGB(84, 58, 200),
+    AccentHover   = Color3.fromRGB(150, 122, 255),
+    Cyan          = Color3.fromRGB(80, 210, 255),
 }
+
+local THEMES = {
+    Violet  = {Accent = Color3.fromRGB(124, 92, 255), AccentDark = Color3.fromRGB(84, 58, 200),
+               AccentHover = Color3.fromRGB(150, 122, 255), Secondary = Color3.fromRGB(80, 210, 255),
+               Top = Color3.fromRGB(30, 26, 48)},
+    Ocean   = {Accent = Color3.fromRGB(40, 140, 255), AccentDark = Color3.fromRGB(25, 95, 200),
+               AccentHover = Color3.fromRGB(90, 175, 255), Secondary = Color3.fromRGB(80, 230, 230),
+               Top = Color3.fromRGB(20, 32, 54)},
+    Emerald = {Accent = Color3.fromRGB(40, 190, 120), AccentDark = Color3.fromRGB(25, 140, 85),
+               AccentHover = Color3.fromRGB(80, 220, 150), Secondary = Color3.fromRGB(180, 240, 90),
+               Top = Color3.fromRGB(20, 44, 36)},
+    Crimson = {Accent = Color3.fromRGB(235, 70, 90), AccentDark = Color3.fromRGB(170, 40, 60),
+               AccentHover = Color3.fromRGB(255, 110, 125), Secondary = Color3.fromRGB(255, 170, 60),
+               Top = Color3.fromRGB(52, 22, 30)},
+    Sunset  = {Accent = Color3.fromRGB(255, 140, 50), AccentDark = Color3.fromRGB(200, 100, 30),
+               AccentHover = Color3.fromRGB(255, 175, 100), Secondary = Color3.fromRGB(255, 90, 150),
+               Top = Color3.fromRGB(52, 34, 24)},
+}
+local THEME_ORDER = {"Violet", "Ocean", "Emerald", "Crimson", "Sunset"}
+
+local function setThemeColors(name)
+    local t = THEMES[name] or THEMES.Violet
+    Theme.Accent = t.Accent
+    Theme.AccentDark = t.AccentDark
+    Theme.AccentHover = t.AccentHover
+    Theme.Cyan = t.Secondary
+    Theme.BackgroundTop = t.Top
+end
+if not THEMES[settings.theme] then settings.theme = "Violet" end
+setThemeColors(settings.theme)
 
 local MAX_CARDS = 150       -- max cards in the list (they are pooled and reused)
 local MAX_PAGES = 10        -- max API pages to load (100 servers each)
 local BUILD_PER_FRAME = 25  -- cards created per frame (avoids freezes)
+local MAX_HOPS = 15         -- auto-hop safety limit (hops in a row)
 
 local SORT_MODES = {
     {key = "asc",  text = "⬇ Fewest players", short = "⬇ Low"},
     {key = "desc", text = "⬆ Most players",   short = "⬆ High"},
     {key = "ping", text = "📶 Best ping",     short = "📶 Ping"},
 }
+
+local PING_OPTIONS = {0, 60, 100, 150, 250}
+local HOP_OPTIONS = {1, 2, 3, 5, 10}
 
 ---------------------------------------------------------------------
 -- State
@@ -139,8 +195,12 @@ local loadFailed = false
 local isLoading = false
 local compactMode = false
 local windowOpen = true
+local settingsOpen = false
 local connections = {}
 local cleanups = {}
+local hopToken = 0
+local hopInFlight = false
+local hopAttempted = {}
 
 ---------------------------------------------------------------------
 -- Helpers
@@ -176,14 +236,26 @@ local function stroke(inst, color, thickness, transparency)
     })
 end
 
+local function colorSeq(c0, c1)
+    return ColorSequence.new({
+        ColorSequenceKeypoint.new(0, c0),
+        ColorSequenceKeypoint.new(1, c1),
+    })
+end
+
+local function borderSeq()
+    return ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Theme.Accent),
+        ColorSequenceKeypoint.new(0.5, Theme.Cyan),
+        ColorSequenceKeypoint.new(1, Theme.Accent),
+    })
+end
+
 -- NOTE: a UIGradient is MULTIPLIED with the object's own color,
 -- so objects that get a gradient must have a white base color.
 local function gradient(inst, c0, c1, rotation)
     return new("UIGradient", {
-        Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, c0),
-            ColorSequenceKeypoint.new(1, c1),
-        }),
+        Color = colorSeq(c0, c1),
         Rotation = rotation or 0,
         Parent = inst,
     })
@@ -199,12 +271,18 @@ local function tween(obj, time, props, style, dir)
     return t
 end
 
+-- normal / over can be a Color3 or a Theme key (string) that is read when the mouse moves,
+-- so the hover colors follow theme changes
 local function hover(btn, normal, over)
+    local function c(v)
+        if type(v) == "string" then return Theme[v] end
+        return v
+    end
     btn.MouseEnter:Connect(function()
-        tween(btn, 0.15, {BackgroundColor3 = over})
+        tween(btn, 0.15, {BackgroundColor3 = c(over)})
     end)
     btn.MouseLeave:Connect(function()
-        tween(btn, 0.15, {BackgroundColor3 = normal})
+        tween(btn, 0.15, {BackgroundColor3 = c(normal)})
     end)
 end
 
@@ -217,6 +295,15 @@ end
 
 local function isUUID(s)
     return string.match(s, "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$") ~= nil
+end
+
+local function nextIn(list, value)
+    for i, v in ipairs(list) do
+        if v == value then
+            return list[i % #list + 1]
+        end
+    end
+    return list[1]
 end
 
 local function viewport()
@@ -235,7 +322,8 @@ end
 
 -- Draggable with screen clamping.
 -- The InputChanged listener exists ONLY while dragging (saves resources).
-local function MakeDraggable(handle, target)
+-- onDrop(target) is called after a real drag.
+local function MakeDraggable(handle, target, onDrop)
     local dragStart, startPos, moveConn
 
     local function stopDrag()
@@ -282,6 +370,9 @@ local function MakeDraggable(handle, target)
             input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End then
                     stopDrag()
+                    if onDrop and target:GetAttribute("Dragged") then
+                        pcall(onDrop, target)
+                    end
                 end
             end)
         end
@@ -309,6 +400,7 @@ ZloyFinderServers.AncestryChanged:Connect(function(_, parent)
         alive = false
         loadToken = loadToken + 1
         renderToken = renderToken + 1
+        hopToken = hopToken + 1
         for _, c in ipairs(connections) do
             pcall(function() c:Disconnect() end)
         end
@@ -333,18 +425,11 @@ local MainFrame = new("Frame", {
     Parent = ZloyFinderServers,
 })
 round(MainFrame, 16)
-gradient(MainFrame, Theme.BackgroundTop, Theme.Background, 90)
+local mainGradient = gradient(MainFrame, Theme.BackgroundTop, Theme.Background, 90)
 
 -- Animated neon border (rotating gradient on the stroke)
 local frameStroke = stroke(MainFrame, WHITE, 2)
-local borderGradient = new("UIGradient", {
-    Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Theme.Accent),
-        ColorSequenceKeypoint.new(0.5, Theme.Cyan),
-        ColorSequenceKeypoint.new(1, Theme.Accent),
-    }),
-    Parent = frameStroke,
-})
+local borderGradient = new("UIGradient", {Color = borderSeq(), Parent = frameStroke})
 TweenService:Create(
     borderGradient,
     TweenInfo.new(5, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1),
@@ -374,7 +459,7 @@ local Logo = new("Frame", {
     Parent = TopBar,
 })
 round(Logo, 10)
-gradient(Logo, Theme.AccentHover, Theme.Cyan, 45)
+local logoGradient = gradient(Logo, Theme.AccentHover, Theme.Cyan, 45)
 new("TextLabel", {
     Name = "LogoText",
     BackgroundTransparency = 1,
@@ -390,7 +475,7 @@ local TitleLabel = new("TextLabel", {
     Name = "Title",
     BackgroundTransparency = 1,
     Position = UDim2.new(0, 60, 0, 9),
-    Size = UDim2.new(1, -224, 0, 22),
+    Size = UDim2.new(1, -190, 0, 22),
     Font = Enum.Font.GothamBold,
     Text = "Zloy finder servers 💻",
     TextColor3 = Theme.Text,
@@ -400,11 +485,11 @@ local TitleLabel = new("TextLabel", {
     Parent = TopBar,
 })
 
-local SubtitleLabel = new("TextLabel", {
+new("TextLabel", {
     Name = "Subtitle",
     BackgroundTransparency = 1,
     Position = UDim2.new(0, 60, 0, 31),
-    Size = UDim2.new(1, -224, 0, 16),
+    Size = UDim2.new(1, -190, 0, 16),
     Font = Enum.Font.Gotham,
     Text = "🎮 " .. gameName .. "  •  RightShift = hide/show",
     TextColor3 = Theme.Muted,
@@ -413,6 +498,22 @@ local SubtitleLabel = new("TextLabel", {
     TextXAlignment = Enum.TextXAlignment.Left,
     Parent = TopBar,
 })
+
+local SettingsButton = new("TextButton", {
+    Name = "Settings",
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -92, 0.5, 0),
+    Size = UDim2.new(0, 32, 0, 32),
+    BackgroundColor3 = Theme.Card,
+    AutoButtonColor = false,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    Text = "⚙",
+    TextColor3 = Theme.Text,
+    TextSize = 17,
+    Parent = TopBar,
+})
+round(SettingsButton, 9)
 
 local MinButton = new("TextButton", {
     Name = "Minimize",
@@ -448,38 +549,6 @@ local CloseButton = new("TextButton", {
 round(CloseButton, 9)
 hover(CloseButton, Color3.fromRGB(150, 45, 55), Theme.Red)
 
--- Auto-load toggle (re-runs the script after every teleport)
-local AutoOnColor = Color3.fromRGB(40, 120, 75)
-
-local AutoButton = new("TextButton", {
-    Name = "AutoLoad",
-    AnchorPoint = Vector2.new(1, 0.5),
-    Position = UDim2.new(1, -92, 0.5, 0),
-    Size = UDim2.new(0, 62, 0, 32),
-    BackgroundColor3 = Theme.Card,
-    AutoButtonColor = false,
-    BorderSizePixel = 0,
-    Font = Enum.Font.GothamBold,
-    Text = "🔁 ON",
-    TextColor3 = Theme.Text,
-    TextSize = 12,
-    Parent = TopBar,
-})
-round(AutoButton, 9)
-
-local function refreshAutoButton()
-    local on = settings.autoload
-    if compactMode then
-        AutoButton.Text = "🔁"
-    else
-        AutoButton.Text = on and "🔁 ON" or "🔁 OFF"
-    end
-    tween(AutoButton, 0.15, {
-        BackgroundColor3 = on and AutoOnColor or Theme.Card,
-        TextColor3 = on and Theme.Text or Theme.Muted,
-    })
-end
-
 local Divider = new("Frame", {
     Name = "Divider",
     Position = UDim2.new(0, 14, 0, 56),
@@ -489,7 +558,7 @@ local Divider = new("Frame", {
     Parent = MainFrame,
 })
 round(Divider, 1)
-gradient(Divider, Theme.Accent, Theme.Cyan, 0)
+local dividerGradient = gradient(Divider, Theme.Accent, Theme.Cyan, 0)
 
 ---------------------------------------------------------------------
 -- Toolbar (search / sort / refresh)
@@ -555,7 +624,7 @@ local RefreshButton = new("TextButton", {
     Parent = Toolbar,
 })
 round(RefreshButton, 9)
-hover(RefreshButton, Theme.Accent, Theme.AccentHover)
+hover(RefreshButton, "Accent", "AccentHover")
 
 ---------------------------------------------------------------------
 -- Filter chips + quick actions
@@ -641,7 +710,7 @@ local SmallestButton = new("TextButton", {
     Parent = FilterRow,
 })
 round(SmallestButton, 8)
-hover(SmallestButton, Theme.AccentDark, Theme.Accent)
+hover(SmallestButton, "AccentDark", "Accent")
 
 ---------------------------------------------------------------------
 -- Status + server list
@@ -660,6 +729,25 @@ local StatusLabel = new("TextLabel", {
     Parent = MainFrame,
 })
 
+-- Appears during the auto-hop countdown
+local CancelHopButton = new("TextButton", {
+    Name = "CancelHop",
+    AnchorPoint = Vector2.new(1, 0),
+    Position = UDim2.new(1, -16, 0, 140),
+    Size = UDim2.new(0, 96, 0, 20),
+    BackgroundColor3 = Color3.fromRGB(150, 45, 55),
+    AutoButtonColor = false,
+    BorderSizePixel = 0,
+    Font = Enum.Font.GothamBold,
+    Text = "✖ Cancel hop",
+    TextColor3 = Theme.Text,
+    TextSize = 11,
+    Visible = false,
+    Parent = MainFrame,
+})
+round(CancelHopButton, 8)
+hover(CancelHopButton, Color3.fromRGB(150, 45, 55), Theme.Red)
+
 local ServerListFrame = new("ScrollingFrame", {
     Name = "ServerListFrame",
     Position = UDim2.new(0, 14, 0, 164),
@@ -669,7 +757,7 @@ local ServerListFrame = new("ScrollingFrame", {
     BorderSizePixel = 0,
     Active = true,
     CanvasSize = UDim2.new(0, 0, 0, 0),
-    AutomaticCanvasSize = Enum.AutomaticSize.Y,   -- built-in, no manual signal needed
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
     ScrollBarThickness = 5,
     ScrollBarImageColor3 = Theme.Accent,
     ScrollingDirection = Enum.ScrollingDirection.Y,
@@ -689,25 +777,296 @@ new("UIListLayout", {
 })
 
 ---------------------------------------------------------------------
--- Floating toggle button
--- (no UIGradient here: a gradient on a TextButton also tints its text)
+-- Settings panel (opened with the gear button)
 ---------------------------------------------------------------------
-local ToggleButton = new("TextButton", {
-    Name = "HideShow",
-    Position = UDim2.new(0, 12, 0.5, -24),
-    Size = UDim2.new(0, 48, 0, 48),
-    BackgroundColor3 = Theme.Accent,
+local SettingsPanel = new("Frame", {
+    Name = "SettingsPanel",
+    Position = UDim2.new(0, 14, 0, 66),
+    Size = UDim2.new(1, -28, 1, -80),
+    BackgroundColor3 = Theme.Panel,
+    BorderSizePixel = 0,
+    Visible = false,
+    Active = true,
+    Parent = MainFrame,
+})
+round(SettingsPanel, 12)
+stroke(SettingsPanel, Theme.Stroke, 1)
+
+local SettingsScroll = new("ScrollingFrame", {
+    Name = "Scroll",
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Size = UDim2.new(1, 0, 1, 0),
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ScrollBarThickness = 4,
+    ScrollBarImageColor3 = Theme.Accent,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+    Parent = SettingsPanel,
+})
+new("UIPadding", {
+    PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10),
+    PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+    Parent = SettingsScroll,
+})
+new("UIListLayout", {
+    Padding = UDim.new(0, 8),
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Parent = SettingsScroll,
+})
+
+local swatches = {}
+local AutoLoadToggle, AutoHopToggle, HopTargetButton, PingButton, ResetPosButton
+
+do
+    new("TextLabel", {
+        Name = "Header",
+        LayoutOrder = 0,
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 22),
+        Font = Enum.Font.GothamBold,
+        Text = "⚙ Settings",
+        TextColor3 = Theme.Text,
+        TextSize = 16,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Parent = SettingsScroll,
+    })
+
+    local function makeRow(order, text, controlWidth)
+        local row = new("Frame", {
+            LayoutOrder = order,
+            Size = UDim2.new(1, 0, 0, 42),
+            BackgroundColor3 = Theme.Card,
+            BorderSizePixel = 0,
+            Parent = SettingsScroll,
+        })
+        round(row, 10)
+        new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.new(0, 12, 0, 0),
+            Size = UDim2.new(1, -(controlWidth + 26), 1, 0),
+            Font = Enum.Font.GothamMedium,
+            Text = text,
+            TextColor3 = Theme.Text,
+            TextSize = 13,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            Parent = row,
+        })
+        return row
+    end
+
+    local function makeButton(row, width)
+        local b = new("TextButton", {
+            AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, -10, 0.5, 0),
+            Size = UDim2.new(0, width, 0, 28),
+            BackgroundColor3 = Theme.Panel,
+            AutoButtonColor = false,
+            BorderSizePixel = 0,
+            Font = Enum.Font.GothamBold,
+            Text = "",
+            TextColor3 = Theme.Text,
+            TextSize = 12,
+            Parent = row,
+        })
+        round(b, 8)
+        stroke(b, Theme.Stroke, 1)
+        return b
+    end
+
+    -- Theme row (colored circles)
+    local themeRow = makeRow(1, "🎨 Theme", 154)
+    local holder = new("Frame", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -10, 0.5, 0),
+        Size = UDim2.new(0, 154, 0, 26),
+        BackgroundTransparency = 1,
+        Parent = themeRow,
+    })
+    new("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        Padding = UDim.new(0, 6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Parent = holder,
+    })
+    for i, name in ipairs(THEME_ORDER) do
+        local sw = new("TextButton", {
+            Name = name,
+            LayoutOrder = i,
+            Size = UDim2.new(0, 26, 0, 26),
+            BackgroundColor3 = THEMES[name].Accent,
+            AutoButtonColor = false,
+            BorderSizePixel = 0,
+            Text = "",
+            Parent = holder,
+        })
+        round(sw, 13)
+        swatches[name] = {button = sw, stroke = stroke(sw, WHITE, 2, 1)}
+    end
+
+    AutoLoadToggle = makeButton(makeRow(2, "🔁 Auto-load after teleport", 64), 64)
+    AutoHopToggle = makeButton(makeRow(3, "⚡ Auto-hop to a small server", 64), 64)
+    HopTargetButton = makeButton(makeRow(4, "🎯 Small server = players", 80), 80)
+    PingButton = makeButton(makeRow(5, "📶 Max ping filter", 90), 90)
+    ResetPosButton = makeButton(makeRow(6, "📍 Window position", 80), 80)
+    ResetPosButton.Text = "Reset"
+
+    new("TextLabel", {
+        Name = "Hint",
+        LayoutOrder = 7,
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 34),
+        Font = Enum.Font.Gotham,
+        Text = "ℹ️ Auto-hop jumps to a small server after every teleport until you land in one (needs Auto-load).",
+        TextColor3 = Theme.Muted,
+        TextSize = 11,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        Parent = SettingsScroll,
+    })
+end
+
+---------------------------------------------------------------------
+-- Mini button (the window collapses into it). It is fixed: not draggable.
+---------------------------------------------------------------------
+local MINI_POS = UDim2.new(0.5, 0, 0, 28)   -- center of the mini button
+
+local MiniButton = new("TextButton", {
+    Name = "MiniButton",
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = MINI_POS,
+    Size = UDim2.new(0, 168, 0, 40),
+    BackgroundColor3 = Theme.Panel,
     AutoButtonColor = false,
     BorderSizePixel = 0,
-    Font = Enum.Font.GothamBold,
-    Text = "Z",
-    TextColor3 = Theme.Text,
-    TextSize = 24,
+    Text = "",
+    Visible = false,
     Parent = ZloyFinderServers,
 })
-round(ToggleButton, 24)
-stroke(ToggleButton, Theme.Cyan, 2)
-hover(ToggleButton, Theme.Accent, Theme.AccentHover)
+round(MiniButton, 20)
+local miniStroke = stroke(MiniButton, WHITE, 2)
+local miniBorderGradient = new("UIGradient", {Color = borderSeq(), Parent = miniStroke})
+TweenService:Create(
+    miniBorderGradient,
+    TweenInfo.new(4, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1),
+    {Rotation = 360}
+):Play()
+local MiniScale = new("UIScale", {Scale = 0.01, Parent = MiniButton})
+
+local MiniLogo = new("Frame", {
+    Name = "MiniLogo",
+    Position = UDim2.new(0, 6, 0.5, -14),
+    Size = UDim2.new(0, 28, 0, 28),
+    BackgroundColor3 = WHITE,
+    BorderSizePixel = 0,
+    Parent = MiniButton,
+})
+round(MiniLogo, 14)
+local miniLogoGradient = gradient(MiniLogo, Theme.AccentHover, Theme.Cyan, 45)
+new("TextLabel", {
+    BackgroundTransparency = 1,
+    Size = UDim2.new(1, 0, 1, 0),
+    Font = Enum.Font.GothamBold,
+    Text = "Z",
+    TextColor3 = WHITE,
+    TextSize = 16,
+    Parent = MiniLogo,
+})
+
+new("TextLabel", {
+    Name = "MiniTitle",
+    BackgroundTransparency = 1,
+    Position = UDim2.new(0, 42, 0, 0),
+    Size = UDim2.new(1, -96, 1, 0),
+    Font = Enum.Font.GothamBold,
+    Text = "Zloy servers",
+    TextColor3 = Theme.Text,
+    TextSize = 13,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = MiniButton,
+})
+
+local MiniBadge = new("Frame", {
+    Name = "MiniBadge",
+    AnchorPoint = Vector2.new(1, 0.5),
+    Position = UDim2.new(1, -8, 0.5, 0),
+    Size = UDim2.new(0, 42, 0, 24),
+    BackgroundColor3 = Theme.Accent,
+    BorderSizePixel = 0,
+    Parent = MiniButton,
+})
+round(MiniBadge, 12)
+local MiniCount = new("TextLabel", {
+    BackgroundTransparency = 1,
+    Size = UDim2.new(1, 0, 1, 0),
+    Font = Enum.Font.GothamBold,
+    Text = "…",
+    TextColor3 = Theme.Text,
+    TextSize = 12,
+    Parent = MiniBadge,
+})
+
+MiniButton.MouseEnter:Connect(function()
+    tween(MiniButton, 0.15, {BackgroundColor3 = Theme.CardHover})
+end)
+MiniButton.MouseLeave:Connect(function()
+    tween(MiniButton, 0.15, {BackgroundColor3 = Theme.Panel})
+    tween(MiniScale, 0.1, {Scale = 1})
+end)
+MiniButton.MouseButton1Down:Connect(function()
+    tween(MiniScale, 0.08, {Scale = 0.94})
+end)
+MiniButton.MouseButton1Up:Connect(function()
+    tween(MiniScale, 0.1, {Scale = 1})
+end)
+
+---------------------------------------------------------------------
+-- Settings UI refresh + live theme switching
+---------------------------------------------------------------------
+local function styleToggle(btn, on)
+    btn.Text = on and "ON" or "OFF"
+    tween(btn, 0.15, {
+        BackgroundColor3 = on and Theme.Accent or Theme.Panel,
+        TextColor3 = on and Theme.Text or Theme.Muted,
+    })
+end
+
+local function refreshSettingsUI()
+    for name, sw in pairs(swatches) do
+        sw.stroke.Transparency = (name == settings.theme) and 0 or 1
+    end
+    styleToggle(AutoLoadToggle, settings.autoload)
+    styleToggle(AutoHopToggle, settings.autohop)
+    HopTargetButton.Text = "≤ " .. tostring(settings.hopMax)
+    PingButton.Text = settings.maxPing > 0 and ("≤ " .. tostring(settings.maxPing) .. " ms") or "Any"
+    tween(SettingsButton, 0.15, {BackgroundColor3 = settingsOpen and Theme.Accent or Theme.Card})
+end
+
+local function applyTheme(name)
+    if not THEMES[name] then name = "Violet" end
+    settings.theme = name
+    setThemeColors(name)
+
+    mainGradient.Color = colorSeq(Theme.BackgroundTop, Theme.Background)
+    borderGradient.Color = borderSeq()
+    miniBorderGradient.Color = borderSeq()
+    logoGradient.Color = colorSeq(Theme.AccentHover, Theme.Cyan)
+    miniLogoGradient.Color = colorSeq(Theme.AccentHover, Theme.Cyan)
+    dividerGradient.Color = colorSeq(Theme.Accent, Theme.Cyan)
+
+    ServerListFrame.ScrollBarImageColor3 = Theme.Accent
+    SettingsScroll.ScrollBarImageColor3 = Theme.Accent
+    RefreshButton.BackgroundColor3 = Theme.Accent
+    SmallestButton.BackgroundColor3 = Theme.AccentDark
+    MiniBadge.BackgroundColor3 = Theme.Accent
+
+    for _, entry in ipairs(chips) do
+        entry.button.BackgroundColor3 = (entry.value == maxFilter) and Theme.Accent or Theme.Panel
+    end
+    refreshSettingsUI()
+end
 
 ---------------------------------------------------------------------
 -- Responsive layout (narrow screens)
@@ -726,9 +1085,6 @@ local function applyLayout()
         SmallestButton.Position = UDim2.new(1, 0, 0, 0)
         TitleLabel.TextSize = 14
         TitleLabel.Text = "Zloy finder servers"
-        TitleLabel.Size = UDim2.new(1, -200, 0, 22)
-        SubtitleLabel.Size = UDim2.new(1, -200, 0, 16)
-        AutoButton.Size = UDim2.new(0, 40, 0, 32)
     else
         SearchBox.Size = UDim2.new(1, -250, 1, 0)
         SortButton.Size = UDim2.new(0, 152, 1, 0)
@@ -736,39 +1092,96 @@ local function applyLayout()
         SmallestButton.Position = UDim2.new(1, -90, 0, 0)
         TitleLabel.TextSize = 19
         TitleLabel.Text = "Zloy finder servers 💻"
-        TitleLabel.Size = UDim2.new(1, -224, 0, 22)
-        SubtitleLabel.Size = UDim2.new(1, -224, 0, 16)
-        AutoButton.Size = UDim2.new(0, 62, 0, 32)
     end
     refreshSortText()
-    refreshAutoButton()
 end
 
 ---------------------------------------------------------------------
--- Show / hide logic
+-- Window position (saved) + show / hide logic
 ---------------------------------------------------------------------
-local function setWindowOpen(open)
-    windowOpen = open
-    if open then
-        MainFrame.Visible = true
-        tween(MainScale, 0.3, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+local homePos = MainFrame.Position
+
+local function applyWindowPosition()
+    local p = settings.pos
+    if p then
+        local vp = viewport()
+        local w = MainFrame.Size.X.Offset
+        local h = MainFrame.Size.Y.Offset
+        local cx = math.clamp(p.x * vp.X, w / 2, math.max(w / 2, vp.X - w / 2))
+        local cy = math.clamp(p.y * vp.Y, h / 2, math.max(h / 2, vp.Y - h / 2))
+        homePos = UDim2.new(0, cx, 0, cy)
     else
-        local t = tween(MainScale, 0.2, {Scale = 0.01}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        homePos = UDim2.new(0.5, 0, 0.5, 0)
+    end
+    MainFrame.Position = homePos
+end
+
+local function onWindowDropped(target)
+    local vp = viewport()
+    local center = target.AbsolutePosition + target.AbsoluteSize * 0.5
+    settings.pos = {x = center.X / vp.X, y = center.Y / vp.Y}
+    saveSettings()
+    homePos = target.Position
+end
+
+local animToken = 0
+
+-- The window collapses INTO the mini button and expands FROM it
+local function setWindowOpen(open)
+    if open == windowOpen then return end
+    windowOpen = open
+    animToken = animToken + 1
+    local my = animToken
+
+    if open then
+        local t = tween(MiniScale, 0.15, {Scale = 0.01}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
         t.Completed:Connect(function()
-            if not windowOpen then
+            if animToken == my then
+                MiniButton.Visible = false
+            end
+        end)
+        MainFrame.Position = MINI_POS
+        MainFrame.Visible = true
+        tween(MainFrame, 0.35, {Position = homePos}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+        tween(MainScale, 0.35, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
+    else
+        tween(MainScale, 0.28, {Scale = 0.01}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        local t = tween(MainFrame, 0.28, {Position = MINI_POS}, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        t.Completed:Connect(function()
+            if animToken == my then
                 MainFrame.Visible = false
+                MainFrame.Position = homePos
+                MiniScale.Scale = 0.01
+                MiniButton.Visible = true
+                tween(MiniScale, 0.3, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
             end
         end)
     end
 end
 
-ToggleButton.MouseButton1Click:Connect(function()
-    if ToggleButton:GetAttribute("Dragged") then return end
-    setWindowOpen(not windowOpen)
+MiniButton.MouseButton1Click:Connect(function()
+    setWindowOpen(true)
 end)
 
 MinButton.MouseButton1Click:Connect(function()
     setWindowOpen(false)
+end)
+
+SettingsButton.MouseButton1Click:Connect(function()
+    settingsOpen = not settingsOpen
+    SettingsPanel.Visible = settingsOpen
+    refreshSettingsUI()
+end)
+
+SettingsButton.MouseEnter:Connect(function()
+    if not settingsOpen then
+        tween(SettingsButton, 0.15, {BackgroundColor3 = Theme.CardHover})
+    end
+end)
+SettingsButton.MouseLeave:Connect(function()
+    if not settingsOpen then
+        tween(SettingsButton, 0.15, {BackgroundColor3 = Theme.Card})
+    end
 end)
 
 CloseButton.MouseButton1Click:Connect(function()
@@ -776,6 +1189,7 @@ CloseButton.MouseButton1Click:Connect(function()
     alive = false
     loadToken = loadToken + 1     -- stops background loading
     renderToken = renderToken + 1 -- stops pending rendering
+    hopToken = hopToken + 1       -- stops a running auto-hop countdown
     local t = tween(MainScale, 0.25, {Scale = 0.01}, Enum.EasingStyle.Back, Enum.EasingDirection.In)
     t.Completed:Connect(function()
         ZloyFinderServers:Destroy() -- AncestryChanged handler does the cleanup
@@ -809,12 +1223,20 @@ local function getQuery()
     return (string.gsub(SearchBox.Text or "", "%s+", ""))
 end
 
+-- Servers without ping data are kept (we cannot judge them)
+local function passesPing(s)
+    return settings.maxPing <= 0 or not s.ping or s.ping <= settings.maxPing
+end
+
 local function getFiltered()
     local query = string.lower(getQuery())
     local out = {}
     for _, s in ipairs(servers) do
         local pass = true
         if maxFilter and s.playing > maxFilter then
+            pass = false
+        end
+        if pass and not passesPing(s) then
             pass = false
         end
         if pass and query ~= "" then
@@ -854,6 +1276,7 @@ local function joinServer(serverData, entry)
         TeleportService:TeleportToPlaceInstance(game.PlaceId, serverData.id, LocalPlayer)
     end)
     if not ok then
+        hopInFlight = false
         setStatus("⚠️ Teleport failed", Theme.Red)
         if button then button.Text = "Failed ❌" end
     end
@@ -1105,8 +1528,13 @@ local function render(keepScroll)
         ServerListFrame.CanvasPosition = Vector2.new(0, 0)
     end
 
-    -- Status line
-    if isLoading then
+    -- Number on the mini button
+    MiniCount.Text = (#servers > 0) and tostring(#servers) or "…"
+
+    -- Status line (a running auto-hop countdown keeps its own status text)
+    if CancelHopButton.Visible then
+        -- nothing: the countdown loop writes the status every second
+    elseif isLoading then
         setStatus(string.format("⏳ Loading... %d servers found", #servers), Theme.Muted)
     elseif loadFailed and #servers == 0 then
         setStatus("⚠️ Failed to load servers (rate limit?). Try Refresh.", Theme.Red)
@@ -1131,6 +1559,9 @@ local function render(keepScroll)
         if pingCount > 0 then
             text = text .. string.format("  •  avg ping: %d ms", math.floor(pingSum / pingCount))
         end
+        if settings.maxPing > 0 then
+            text = text .. string.format("  •  ping ≤ %d", settings.maxPing)
+        end
         if #filtered > count then
             text = text .. string.format("  •  showing %d", count)
         end
@@ -1144,8 +1575,82 @@ local function render(keepScroll)
 end
 
 ---------------------------------------------------------------------
+-- Auto-hop: jump to a small server until we are in one
+---------------------------------------------------------------------
+local function cancelHop()
+    hopToken = hopToken + 1
+    hopInFlight = false
+    CancelHopButton.Visible = false
+end
+
+local function currentPlayerCount()
+    for _, s in ipairs(servers) do
+        if isCurrentServer(s) then
+            return s.playing
+        end
+    end
+    return #Players:GetPlayers()
+end
+
+local function maybeAutoHop()
+    if not alive or not settings.autohop or hopInFlight then return end
+
+    local current = currentPlayerCount()
+    if current <= settings.hopMax then
+        settings.hopCount = 0
+        saveSettings()
+        CancelHopButton.Visible = false
+        setStatus(string.format("✅ Auto-hop: you are in a small server (%d players)", current), Theme.Green)
+        return
+    end
+
+    if settings.hopCount >= MAX_HOPS then
+        settings.autohop = false
+        settings.hopCount = 0
+        saveSettings()
+        refreshSettingsUI()
+        setStatus(string.format("⏹ Auto-hop stopped after %d hops", MAX_HOPS), Theme.Yellow)
+        return
+    end
+
+    local best = nil
+    for _, s in ipairs(servers) do
+        if not isCurrentServer(s) and not hopAttempted[s.id] and s.playing <= settings.hopMax and passesPing(s) then
+            if not best or s.playing < best.playing then
+                best = s
+            end
+        end
+    end
+    if not best then
+        setStatus(string.format("😕 Auto-hop: no server with ≤ %d players found", settings.hopMax), Theme.Yellow)
+        return
+    end
+
+    hopToken = hopToken + 1
+    local my = hopToken
+    CancelHopButton.Visible = true
+
+    task.spawn(function()
+        for sec = 5, 1, -1 do
+            if my ~= hopToken or not alive then return end
+            setStatus(string.format("⏱ Auto-hop to a %d-player server in %ds...", best.playing, sec), Theme.Accent)
+            task.wait(1)
+        end
+        if my ~= hopToken or not alive then return end
+        CancelHopButton.Visible = false
+        hopAttempted[best.id] = true
+        hopInFlight = true
+        settings.hopCount = settings.hopCount + 1
+        saveSettings()
+        joinServer(best)
+    end)
+end
+
+---------------------------------------------------------------------
 -- Loading servers
 ---------------------------------------------------------------------
+local autoRetry = 0
+
 local function fetchServers(cursor)
     local url = string.format(
         "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100",
@@ -1205,6 +1710,13 @@ local function loadServers()
                 if pages == 1 then
                     render() -- show first results right away
                     if myToken ~= loadToken then return end
+                    -- the first page already holds the smallest servers: good time to auto-hop
+                    task.spawn(function()
+                        task.wait(1)
+                        if alive and myToken == loadToken then
+                            maybeAutoHop()
+                        end
+                    end)
                 else
                     setStatus(string.format("⏳ Loading... %d servers found", #servers), Theme.Muted)
                 end
@@ -1219,6 +1731,18 @@ local function loadServers()
         isLoading = false
         RefreshButton.Text = "🔄 Refresh"
         render(true)
+
+        if #servers > 0 then
+            autoRetry = 0
+        elseif loadFailed and autoRetry < 3 then
+            autoRetry = autoRetry + 1
+            setStatus(string.format("⚠️ Load failed, retrying in 5s (%d/3)...", autoRetry), Theme.Yellow)
+            task.delay(5, function()
+                if alive and myToken == loadToken then
+                    loadServers()
+                end
+            end)
+        end
     end)
 end
 
@@ -1261,7 +1785,10 @@ SortButton.MouseButton1Click:Connect(function()
     render()
 end)
 
-RefreshButton.MouseButton1Click:Connect(loadServers)
+RefreshButton.MouseButton1Click:Connect(function()
+    autoRetry = 0
+    loadServers()
+end)
 
 -- Filter chips
 for _, entry in ipairs(chips) do
@@ -1313,34 +1840,18 @@ RandomButton.MouseButton1Click:Connect(function()
     joinServer(list[math.random(1, #list)])
 end)
 
--- Show teleport errors (server full, etc.)
-table.insert(connections, TeleportService.TeleportInitFailed:Connect(function(_, result, message)
-    local reason = (message and message ~= "") and message or tostring(result)
-    setStatus("⚠️ Teleport failed: " .. reason, Theme.Red)
-end))
-
--- Keep the window fitting the screen
-if camera then
-    table.insert(connections, camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-        MainFrame.Size = fitSize()
-        MainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
-        applyLayout()
-    end))
+-- Settings: theme
+for name, sw in pairs(swatches) do
+    sw.button.MouseButton1Click:Connect(function()
+        applyTheme(name)
+        saveSettings()
+        render(true)  -- pooled cards pick up the new colors
+    end)
 end
 
--- RightShift toggles the window
-table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    if gameProcessed then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then
-        setWindowOpen(not windowOpen)
-    end
-end))
-
--- Auto-load toggle
-AutoButton.MouseButton1Click:Connect(function()
+-- Settings: auto-load after teleport
+AutoLoadToggle.MouseButton1Click:Connect(function()
     settings.autoload = not settings.autoload
-    saveSettings()
-    refreshAutoButton()
     if settings.autoload then
         if queueFunc then
             queueSelf()
@@ -1349,14 +1860,120 @@ AutoButton.MouseButton1Click:Connect(function()
             setStatus("⚠️ No queue_on_teleport in this executor — use its autoexec folder", Theme.Yellow)
         end
     else
+        -- auto-hop cannot work without auto-load
+        if settings.autohop then
+            settings.autohop = false
+            cancelHop()
+        end
         setStatus("🔁 Auto-load after teleport: OFF", Theme.Muted)
+    end
+    saveSettings()
+    refreshSettingsUI()
+end)
+
+-- Settings: auto-hop
+AutoHopToggle.MouseButton1Click:Connect(function()
+    settings.autohop = not settings.autohop
+    if settings.autohop then
+        settings.autoload = true     -- hopping needs the script to start again after each teleport
+        settings.hopCount = 0
+        hopAttempted = {}
+        queueSelf()
+        saveSettings()
+        refreshSettingsUI()
+        setStatus("⚡ Auto-hop: ON", Theme.Green)
+        if #servers > 0 then
+            maybeAutoHop()
+        end
+    else
+        cancelHop()
+        saveSettings()
+        refreshSettingsUI()
+        setStatus("⚡ Auto-hop: OFF", Theme.Muted)
     end
 end)
 
-MakeDraggable(TopBar, MainFrame)
-MakeDraggable(ToggleButton, ToggleButton)
+HopTargetButton.MouseButton1Click:Connect(function()
+    settings.hopMax = nextIn(HOP_OPTIONS, settings.hopMax)
+    saveSettings()
+    refreshSettingsUI()
+end)
 
-applyLayout()
+-- Settings: ping filter
+PingButton.MouseButton1Click:Connect(function()
+    settings.maxPing = nextIn(PING_OPTIONS, settings.maxPing)
+    saveSettings()
+    refreshSettingsUI()
+    render()
+end)
+
+-- Settings: reset window position
+ResetPosButton.MouseButton1Click:Connect(function()
+    settings.pos = nil
+    saveSettings()
+    applyWindowPosition()
+    setStatus("📍 Window position reset", Theme.Muted)
+end)
+
+-- Cancel the auto-hop countdown (also turns auto-hop off)
+CancelHopButton.MouseButton1Click:Connect(function()
+    cancelHop()
+    settings.autohop = false
+    saveSettings()
+    refreshSettingsUI()
+    setStatus("⏹ Auto-hop cancelled and turned off", Theme.Yellow)
+end)
+
+-- Show teleport errors (server full, etc.) and try the next server when hopping
+table.insert(connections, TeleportService.TeleportInitFailed:Connect(function(_, result, message)
+    local reason = (message and message ~= "") and message or tostring(result)
+    setStatus("⚠️ Teleport failed: " .. reason, Theme.Red)
+    if hopInFlight then
+        hopInFlight = false
+        task.delay(2, function()
+            if alive then
+                maybeAutoHop()
+            end
+        end)
+    end
+end))
+
+-- Keep the window fitting the screen (also when the game swaps the camera)
+local viewportConn = nil
+local function refit()
+    MainFrame.Size = fitSize()
+    applyWindowPosition()
+    applyLayout()
+end
+local function bindCamera()
+    if viewportConn then
+        viewportConn:Disconnect()
+        viewportConn = nil
+    end
+    local cam = workspace.CurrentCamera
+    if cam then
+        viewportConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(refit)
+    end
+    refit()
+end
+table.insert(connections, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindCamera))
+table.insert(cleanups, function()
+    if viewportConn then viewportConn:Disconnect() end
+end)
+
+-- RightShift collapses / expands the window
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        setWindowOpen(not windowOpen)
+    end
+end))
+
+-- Only the window itself can be dragged (its position is saved); the mini button is fixed
+MakeDraggable(TopBar, MainFrame, onWindowDropped)
+
+bindCamera()
+refreshSettingsUI()
 tween(MainScale, 0.4, {Scale = 1}, Enum.EasingStyle.Back, Enum.EasingDirection.Out)
 loadServers()
 queueSelf()
