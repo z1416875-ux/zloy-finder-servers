@@ -1,6 +1,6 @@
 --// Zloy finder servers — runs again automatically after every teleport (queue_on_teleport)
 local SOURCE = [=====[
---// Zloy finder servers — v10 (player finder)
+--// Zloy finder servers — v12 (player finder fixed, glyph fixes)
 local SELF_SOURCE, AUTO_RUN = ...
 
 local HttpService = game:GetService("HttpService")
@@ -541,7 +541,7 @@ local CloseButton = new("TextButton", {
     AutoButtonColor = false,
     BorderSizePixel = 0,
     Font = Enum.Font.GothamBold,
-    Text = "✕",
+    Text = "X",
     TextColor3 = Theme.Text,
     TextSize = 15,
     Parent = TopBar,
@@ -739,7 +739,7 @@ local CancelHopButton = new("TextButton", {
     AutoButtonColor = false,
     BorderSizePixel = 0,
     Font = Enum.Font.GothamBold,
-    Text = "✖ Cancel hop",
+    Text = "X Cancel hop",
     TextColor3 = Theme.Text,
     TextSize = 11,
     Visible = false,
@@ -855,7 +855,7 @@ local PlayerClose = new("TextButton", {
     AutoButtonColor = false,
     BorderSizePixel = 0,
     Font = Enum.Font.GothamBold,
-    Text = "✕",
+    Text = "X",
     TextColor3 = Theme.Muted,
     TextSize = 12,
     Parent = PlayerCard,
@@ -1005,7 +1005,7 @@ do
         BackgroundTransparency = 1,
         Size = UDim2.new(1, 0, 0, 34),
         Font = Enum.Font.Gotham,
-        Text = "ℹ️ Auto-hop jumps to a small server after every teleport until you land in one (needs Auto-load).",
+        Text = "💡 Auto-hop jumps to a small server after every teleport until you land in one (needs Auto-load).",
         TextColor3 = Theme.Muted,
         TextSize = 11,
         TextWrapped = true,
@@ -1635,10 +1635,10 @@ local function render(keepScroll)
     elseif loadFailed and #servers == 0 then
         setStatus("⚠️ Failed to load servers (rate limit?). Try Refresh.", Theme.Red)
     elseif isPlayerQuery(getQuery()) then
-        setStatus("↵ Press Enter to find player “" .. getQuery() .. "”", Theme.Accent)
+        setStatus("Press Enter to find player “" .. getQuery() .. "”", Theme.Accent)
     elseif #filtered == 0 then
         if isUUID(getQuery()) then
-            setStatus("↵ Press Enter to join this server ID", Theme.Accent)
+            setStatus("Press Enter to join this server ID", Theme.Accent)
         else
             setStatus("😕 No servers found", Theme.Yellow)
         end
@@ -1707,7 +1707,7 @@ local function maybeAutoHop()
         settings.hopCount = 0
         saveSettings()
         refreshSettingsUI()
-        setStatus(string.format("⏹ Auto-hop stopped after %d hops", MAX_HOPS), Theme.Yellow)
+        setStatus(string.format("🛑 Auto-hop stopped after %d hops", MAX_HOPS), Theme.Yellow)
         return
     end
 
@@ -1731,7 +1731,7 @@ local function maybeAutoHop()
     task.spawn(function()
         for sec = 5, 1, -1 do
             if my ~= hopToken or not alive then return end
-            setStatus(string.format("⏱ Auto-hop to a %d-player server in %ds...", best.playing, sec), Theme.Accent)
+            setStatus(string.format("⏳ Auto-hop to a %d-player server in %ds...", best.playing, sec), Theme.Accent)
             task.wait(1)
         end
         if my ~= hopToken or not alive then return end
@@ -1749,10 +1749,11 @@ end
 ---------------------------------------------------------------------
 local autoRetry = 0
 
-local function fetchServers(cursor)
+local function fetchServers(cursor, placeId, includeFull)
     local url = string.format(
-        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100",
-        game.PlaceId
+        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc%s&limit=100",
+        placeId or game.PlaceId,
+        includeFull and "" or "&excludeFullGames=true"
     )
     if cursor then
         url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
@@ -1878,6 +1879,78 @@ local function showPlayerCard(userId, title, infoText, target)
     ServerListFrame.CanvasPosition = Vector2.new(0, 0)
 end
 
+-- Finds the server (players / ping) with the given job id: first in the loaded list,
+-- then page by page in the API (also for other games, also full servers)
+local function findServerInfo(placeId, instanceId)
+    if placeId == game.PlaceId then
+        for _, s in ipairs(servers) do
+            if s.id == instanceId then
+                return s
+            end
+        end
+    end
+
+    local cursor = nil
+    for _ = 1, 8 do
+        local ok, data = pcall(fetchServers, cursor, placeId, true)
+        if not ok or not data or not data.data then
+            return nil
+        end
+        for _, s in ipairs(data.data) do
+            if s.id == instanceId then
+                return s
+            end
+        end
+        cursor = data.nextPageCursor
+        if not cursor then
+            return nil
+        end
+        task.wait(0.25)
+    end
+    return nil
+end
+
+local function serverLine(info)
+    if not info then
+        return "👥 players / 📶 ping: not available (server not in the list)"
+    end
+    local playing = math.floor(info.playing)
+    local maxPlayers = math.floor(info.maxPlayers)
+    local line = colored(fullnessColor(playing / math.max(maxPlayers, 1)),
+        string.format("👥 %d / %d players", playing, maxPlayers))
+    if info.ping then
+        line = line .. "  •  " .. colored(Theme.Text, string.format("📶 %d ms", math.floor(info.ping)))
+    end
+    return line
+end
+
+-- Where is this player? Roblox only shares a player's server with friends, so we read
+-- the online-friends list (TeleportService:GetPlayerPlaceInstanceAsync is server-only).
+local function lookupPresence(userId, isFriend)
+    if not isFriend then
+        return nil, nil, nil, nil
+    end
+
+    local ok, list = pcall(function()
+        return LocalPlayer:GetFriendsOnline(200)
+    end)
+    if not ok then
+        return nil, nil, nil, tostring(list)
+    end
+
+    if type(list) == "table" then
+        for _, f in ipairs(list) do
+            if tonumber(f.VisitorId) == userId then
+                if f.IsOnline and f.GameId and f.PlaceId and tostring(f.GameId) ~= "" then
+                    return tonumber(f.PlaceId), tostring(f.GameId), nil, nil
+                end
+                return nil, nil, f.IsOnline and "online, but not in a game" or "offline", nil
+            end
+        end
+    end
+    return nil, nil, "offline (not in your online friends list)", nil
+end
+
 local function findPlayer(query)
     playerLookupToken = playerLookupToken + 1
     local my = playerLookupToken
@@ -1921,42 +1994,63 @@ local function findPlayer(query)
         local here = Players:GetPlayerByUserId(userId)
         if here then
             showPlayerCard(userId, here.DisplayName .. "  (@" .. username .. ")",
-                colored(Theme.Green, "📍 This player is in YOUR current server"), nil)
+                colored(Theme.Green, "📍 This player is in YOUR current server") .. "\n"
+                    .. serverLine(findServerInfo(game.PlaceId, game.JobId)), nil)
             setStatus("📍 " .. username .. " is in your current server", Theme.Green)
             return
         end
 
-        -- Ask Roblox where the player is (works only when Roblox allows joining them)
-        local ok, r1, r2, r3, r4 = pcall(function()
-            return TeleportService:GetPlayerPlaceInstanceAsync(userId)
+        local isFriend = false
+        pcall(function()
+            isFriend = LocalPlayer:IsFriendsWith(userId)
         end)
+
+        local title = "@" .. username .. (isFriend and "  •  friend" or "")
+        local placeId, instanceId, note, errText = lookupPresence(userId, isFriend)
         if my ~= playerLookupToken or not alive then return end
 
-        local title = "@" .. username
-        local placeId = tonumber(r3)
-        local instanceId = r4
-
-        if ok and placeId and type(instanceId) == "string" and instanceId ~= "" then
+        if placeId and instanceId then
             local where
             if placeId == game.PlaceId then
                 where = "in this game"
             else
                 where = "in another game (place " .. tostring(placeId) .. ")"
             end
+            local head = colored(Theme.Green, "🟢 Playing now") .. " " .. where
+                .. "  •  server " .. string.sub(instanceId, 1, 8)
+            local target = {placeId = placeId, instanceId = instanceId}
+
+            showPlayerCard(userId, title, head .. "\n⏳ loading players / ping...", target)
+            setStatus("✅ Found " .. username .. "'s server — loading info...", Theme.Green)
+
+            local info = findServerInfo(placeId, instanceId)
+            if my ~= playerLookupToken or not alive then return end
+
+            PlayerInfo.Text = head .. "\n" .. serverLine(info)
+            if info then
+                local text = string.format("✅ %s: %d / %d players", username, math.floor(info.playing), math.floor(info.maxPlayers))
+                if info.ping then
+                    text = text .. string.format(", %d ms", math.floor(info.ping))
+                end
+                setStatus(text .. " — press Join", Theme.Green)
+            else
+                setStatus("✅ Found " .. username .. "'s server — press Join", Theme.Green)
+            end
+        elseif errText and not note then
             showPlayerCard(userId, title,
-                colored(Theme.Green, "🟢 Playing now") .. " " .. where .. "  •  server " .. string.sub(instanceId, 1, 8),
-                {placeId = placeId, instanceId = instanceId})
-            setStatus("✅ Found " .. username .. "'s server — press Join", Theme.Green)
-        elseif ok then
-            local reason = (type(r2) == "string" and r2 ~= "") and esc(r2) or "offline, or not joinable"
-            showPlayerCard(userId, title,
-                colored(Theme.Yellow, "⚫ Can't be joined: " .. reason)
-                    .. "\nRoblox only shares a player's server with friends and players who allow joining.", nil)
-            setStatus("😕 " .. username .. "'s server is not available", Theme.Yellow)
-        else
-            showPlayerCard(userId, title,
-                colored(Theme.Red, "⚠️ Roblox / the executor blocked this lookup: " .. esc(string.sub(tostring(r1), 1, 80))), nil)
+                colored(Theme.Red, "⚠️ Roblox / the executor blocked this lookup: " .. esc(string.sub(errText, 1, 80))), nil)
             setStatus("⚠️ Player lookup is not available here", Theme.Red)
+        else
+            local reason = note and esc(note) or "you are not friends"
+            local why
+            if isFriend then
+                why = "Friend: Roblox shows the server only while they are in a game."
+            else
+                why = "Roblox shares a player's server only with friends. Add them as a friend on Roblox, then search again."
+            end
+            showPlayerCard(userId, title,
+                colored(Theme.Yellow, "⚫ Can't be joined: " .. reason) .. "\n" .. why, nil)
+            setStatus("😕 " .. username .. "'s server is not available", Theme.Yellow)
         end
     end)
 end
@@ -2154,7 +2248,7 @@ CancelHopButton.MouseButton1Click:Connect(function()
     settings.autohop = false
     saveSettings()
     refreshSettingsUI()
-    setStatus("⏹ Auto-hop cancelled and turned off", Theme.Yellow)
+    setStatus("🛑 Auto-hop cancelled and turned off", Theme.Yellow)
 end)
 
 -- Show teleport errors (server full, etc.) and try the next server when hopping
